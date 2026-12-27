@@ -39,12 +39,24 @@ if(!view){
 html='<div class="hero">'+pill(paused?'Пауза':late?'Нет свежих данных':'По расписанию')+'<h2>'+(paused?'Система на паузе':late?'Проверьте связь':'Расписание включено')+'</h2><p>'+esc(live?(db.contact+' · '+db.stamp+(late?' · Ответ устарел или отсутствует':'')):'Попробуйте управление на примере. Для работы со своими сообществами подключите Google.')+'</p><div class="actions">'+btn('system',paused?'Возобновить':'На паузу','primary',paused?'play':'pause')+btn('cmd','Запустить этап','alt','bolt')+'</div>'+land()+'</div>';
 html+='<div class="metrics">'+[['Сообществ',groups.length,'group'],['В работе',groups.filter(g=>g[3]==='Работа').length,'play'],['Без ID',groups.filter(g=>!g[2]).length,'edit'],['Ошибок',logs.filter(r=>r[1]==='Ошибка').length,'log']].map(([t,n,k])=>'<article><div class="line">'+t+icon(k)+'</div><b>'+n+'</b></article>').join('')+'</div><div class="cols"><section>'+head('Сообщества',1)+groups.map((g,i)=>group(g,i)).join('')+'</section><section>'+head('Последние результаты',3)+logs.map(log).join('')+'</section></div>'
 }else if(view===1)html='<div class="line"><p class="muted">Режим, ID и время публикации</p>'+btn('add','Добавить','primary')+'</div><div class="cards">'+groups.map((g,i)=>group(g,i,true)).join('')+'</div>'+note('Для нового персонажа потребуется паспорт и эталон. Диспетчер 22.1 поддерживает шесть исходных профилей.');
-else if(view===2)html=materials();
+else if(view===2)html=radarFeed()+materials();
 else if(view===3)html='<section>'+headLog()+logs.map(log).join('')+'</section>'+note('Показан последний результат каждого этапа. Команда следующего цикла — '+db.cmd+'. Опрос каждые 10 минут при включённом диспетчере.');
 else html='<section class="prose"><h2>Подключение</h2><p>'+(live?'Доступ к таблице подтверждён.':'Сейчас показан пример. Рабочие данные доступны после входа в Google.')+'</p><div class="actions">'+btn('config','Настроить Google','primary')+btn('sheet','Открыть таблицу')+btn('forget','Сбросить настройки')+'</div><details open><summary>Первое подключение</summary><p>В проекте Google Cloud включите Google Sheets API. Создайте OAuth-клиент типа «Веб-приложение». В разрешённые источники JavaScript добавьте '+esc(location.origin)+'. Если приложение в тестовом режиме, добавьте свой адрес в тестовые пользователи.</p><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud → Клиенты</a><p>Нужны только публичный Client ID и ссылка на вашу таблицу. Настройки сохраняются в этом браузере. Токен действует в памяти вкладки до выхода или истечения срока доступа.</p></details><details><summary>Как работает управление</summary><p>Команды записываются в лист «Центр» для диспетчера 22.1. Пауза влияет на новые задачи. Отложенные записи в ВК остаются. Для отправки нужны работающий ноутбук, режим «Работа», одобренные материалы и локальный LIVE.</p></details></section>';
 $('#view').innerHTML=html;$('#refresh').disabled=busy
 }
 function headLog(){return '<div class="line sectionHead"><h2>Этапы · МСК</h2>'+btn('cmd','Команда','','bolt')+'</div>'}
+function radarFeed(){
+ if(!live||!db.radar)return '';
+ const [head,...rows]=db.radar;
+ let s='<section class="prose"><div class="line"><h2>Радар ВК</h2>'+pill(head[2]||'Ожидание')+'</div><small>'+esc(head[1])+' МСК · '+esc(head[3])+'</small>';
+ let count=0;
+ for(const [title,stats,signal,url] of rows){
+ if(!/^https:\/\/vk\.com\/wall-\d+_\d+$/.test(url||''))continue;
+ count++;
+ s+='<div class="row"><div class="grow" style="overflow-wrap:anywhere"><a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(title||'Запись ВК')+'</a><small>'+esc(stats)+'</small><small style="color:inherit">'+esc(signal)+'</small></div></div>';
+ }
+ return s+(count?'':'<p>Пока нет подходящих записей. Подробности в журнале.</p>')+'</section>';
+}
 function materials(){
 let s='<section class="prose"><h2>Просмотр выпуска</h2><p>Откройте скачанный отчёт vk_studio_19 или vk_smart_radar в формате JSON. Файл обрабатывается в этой вкладке.</p>'+btn('upload','Открыть отчёт','primary','photo');
 if(mat){s+=' '+btn('clear','Закрыть')+'<p>Локальный файл · '+esc(mat.day||mat.time)+'</p>';
@@ -100,11 +112,11 @@ throw Error('Google Sheets · '+r.status+'. '+hint);
 }
 const v=await r.json();if(key!==epoch)throw Error('Сеанс изменён.');return v}
 async function read(){
-const q=new URLSearchParams();for(const r of ["'Центр'!A1:D11","'Сообщества'!A1:F"])q.append('ranges',r);
+const q=new URLSearchParams();for(const r of ["'Центр'!A1:D50","'Сообщества'!A1:F"])q.append('ranges',r);
 const [center,list]=(await api(':batchGet?'+q)).valueRanges.map(v=>v.values);
 if(!center?.[0]?.[0]?.includes('22.1')||!['Пауза','По расписанию'].includes(center[1]?.[1])||list?.[0]?.join('|')!=='Код|Сообщество|ID или ссылка ВК|Режим|Время МСК|Тематика'||steps.some((s,i)=>center[6+i]?.[0]!==s))throw Error('Проверьте структуру листов «Центр» и «Сообщества» версии 22.1.');
 const groups=list.slice(1).map((g,i)=>[...Array.from({length:6},(_,j)=>g[j]||''),i+2]).filter(g=>g[0]);
-return {groups,system:center[1][1],cmd:center[2][1],contact:center[1][3],stamp:center[2][3],logs:center.slice(6,11),last:list.length}}
+return {groups,radar:center[32]?.[0]==='VUJIS RADAR 22.2'?center.slice(32,50):null,system:center[1][1],cmd:center[2][1],contact:center[1][3],stamp:center[2][3],logs:center.slice(6,11),last:list.length}}
 async function refresh(first=false){
 if(!first&&!live){info('Деморежим. Подключите Google, чтобы получать данные n8n.');return}
 if(busy)return;
