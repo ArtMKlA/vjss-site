@@ -1,0 +1,103 @@
+const ORIGIN='https://auth.vujis.ru', COOKIE='__Host-vujis-session', SCOPE='https://www.googleapis.com/auth/spreadsheets';
+const enc=new TextEncoder(), DAY=86400000, TTL=7*DAY;
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
+const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
+const digest=async(s)=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
+async function passwordHash(password,salt){
+ const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);
+ return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},key,256));
+}
+function equal(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
+const headers=()=>new Headers({'Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",'X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Strict-Transport-Security':'max-age=31536000'});
+function json(obj,status=200,extra={}){const h=headers();h.set('Content-Type','application/json; charset=utf-8');for(const[k,v]of Object.entries(extra))h.set(k,v);return new Response(JSON.stringify(obj),{status,headers:h})}
+const cookie=(token,ttl)=>COOKIE+'='+token+'; Path=/; Max-Age='+Math.floor(ttl/1000)+'; Secure; HttpOnly; SameSite=Strict';
+const credential=req=>(req.headers.get('Cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(COOKIE+'='))?.slice(COOKIE.length+1)||'';
+function configured(e){return Boolean(e.AUTH&&e.LOGIN_NAME&&/^[a-f0-9]{64}$/.test(e.PASSWORD_HASH||'')&&e.PASSWORD_SALT?.length>=24&&e.GOOGLE_SERVICE_ACCOUNT_JSON&&e.SHEET_ID)}
+async function body(req,limit=16384){if(!req.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))throw Error('BAD_BODY');if(Number(req.headers.get('Content-Length'))>limit)throw Error('BAD_BODY');const reader=req.body?.getReader();if(!reader)throw Error('BAD_BODY');let parts=[],length=0;while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit){await reader.cancel();throw Error('BAD_BODY')}parts.push(value)}const bytes=new Uint8Array(length);let off=0;for(const p of parts){bytes.set(p,off);off+=p.length}return JSON.parse(new TextDecoder().decode(bytes))}
+export class AuthStore{
+ constructor(ctx,env){this.storage=ctx.storage;this.env=env}
+ async fetch(req){
+ const {action,token,username,password}=await req.json(),s=this.storage,now=Date.now();
+ if(action==='login'){
+  // Reserve attempts atomically before doing the expensive password computation.
+  const allowed=await s.transaction(async tx=>{let a=await tx.get('attempts')||[];a=a.filter(t=>now-t<300000);if(a.length>=10)return false;a.push(now);await tx.put('attempts',a);return true});
+  if(!allowed)return json({error:'RATE_LIMIT'},429);
+  const h=await passwordHash(typeof password==='string'&&password.length<=256?password:'',this.env.PASSWORD_SALT);
+  if(!equal(h,this.env.PASSWORD_HASH)||!equal(username,this.env.LOGIN_NAME))return json({error:'LOGIN_FAILED'},401);
+  const key=random(),id=await digest(key);
+  await s.transaction(async tx=>{let sessions=await tx.get('sessions')||{};for(const [k,v]of Object.entries(sessions))if(v.exp<=now||v.version!==this.env.PASSWORD_HASH)delete sessions[k];
+  const keys=Object.keys(sessions).sort((a,b)=>sessions[a].exp-sessions[b].exp);while(keys.length>=20)delete sessions[keys.shift()];
+  sessions[id]={exp:now+TTL,version:this.env.PASSWORD_HASH};await tx.put('sessions',sessions);await tx.delete('attempts')});
+  return json({token:key,expiresAt:now+TTL});
+ }
+ if(typeof token!=='string'||!/^[-_A-Za-z0-9]{43}$/.test(token))return json({error:'LOGIN_REQUIRED'},401);
+ const id=await digest(token);
+ if(action==='logout'){await s.transaction(async tx=>{const sessions=await tx.get('sessions')||{};delete sessions[id];await tx.put('sessions',sessions)});return json({ok:true})}
+ const v=(await s.get('sessions')||{})[id];
+ return v&&v.exp>now&&v.version===this.env.PASSWORD_HASH?json({connected:true,expiresAt:v.exp}):json({error:'LOGIN_REQUIRED'},401)
+ }
+}
+function auth(env,data){return env.AUTH.get(env.AUTH.idFromName('vujis-single-account')).fetch('https://auth.internal/session',{method:'POST',body:JSON.stringify(data)})}
+let cache;
+async function googleToken(env,force=false){
+ const sa=JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
+ if(sa.type!=='service_account'||typeof sa.client_email!=='string'||!sa.private_key||!sa.private_key_id)throw Error('SERVICE_ACCOUNT');
+ if(!force&&cache?.email===sa.client_email&&cache?.kid===sa.private_key_id&&cache?.exp>Date.now()+60000)return cache.token;
+ const keyBytes=Uint8Array.from(atob(sa.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'')),c=>c.charCodeAt(0));
+ const key=await crypto.subtle.importKey('pkcs8',keyBytes,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+ const now=Math.floor(Date.now()/1000),aud='https://oauth2.googleapis.com/token';
+ const input=b64(enc.encode(JSON.stringify({alg:'RS256',typ:'JWT',kid:sa.private_key_id})))+'.'+b64(enc.encode(JSON.stringify({iss:sa.client_email,scope:SCOPE,aud,iat:now,exp:now+3600})));
+ const assertion=input+'.'+b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(input)));
+ const r=await fetch(aud,{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion}),redirect:'error',signal:AbortSignal.timeout(15000)});
+ const v=await r.json();if(!r.ok||typeof v.access_token!=='string'||!Number.isFinite(Number(v.expires_in)))throw Error('GOOGLE_TOKEN');
+ cache={email:sa.client_email,kid:sa.private_key_id,token:v.access_token,exp:Date.now()+Math.min(Number(v.expires_in),3600)*1000};return cache.token
+}
+function readPath(){const q=new URLSearchParams();q.append('ranges',"'Центр'!A1:D50");q.append('ranges',"'Сообщества'!A1:F");return ':batchGet?'+q}
+function validUpdate(body){
+ if(!body||Object.keys(body).some(k=>!["valueInputOption","data"].includes(k))||body.valueInputOption!=='RAW'||!Array.isArray(body.data)||body.data.length<1||body.data.length>2)return false;
+ return body.data.every(({range,values,...other})=>{
+  if(Object.keys(other).length||!Array.isArray(values)||values.length!==1||!Array.isArray(values[0]))return false;
+  const row=values[0];if(row.some(v=>typeof v!=='string'||v.length>300))return false;
+  if(range==="'Центр'!B2")return row.length===1&&['Пауза','По расписанию'].includes(row[0]);
+  if(range==="'Центр'!B3")return row.length===1&&['По плану','Проверить','Радар','Тексты','Фото'].includes(row[0]);
+  let m=/^'Сообщества'!([AC])([2-9]|[1-9]\d{1,2}|1000):([FE])\2$/.exec(range||'');
+  if(!m||(m[1]==='C'&&m[3]!=='E')||(m[1]==='A'&&m[3]!=='F'))return false;
+  const fresh=m[1]==='A',i=fresh?2:0;
+  if(row.length!==(fresh?6:3)||!/^([1-9]\d{0,12})?$/.test(row[i])||!['Пауза','Проверка','Работа'].includes(row[i+1])||!/^([01]\d|2[0-3]):[0-5]\d$/.test(row[i+2]))return false;
+  if(row[i+1]==='Работа'&&!row[i])return false;
+  return !fresh||(/^[a-z][a-z0-9_]{0,40}$/.test(row[0])&&row[1].trim()&&row[3]==='Пауза'&&row[5].trim())
+ })
+}
+async function handle(req,env){
+ const url=new URL(req.url),p=url.pathname;
+ if(url.origin!==ORIGIN)return json({error:'NOT_FOUND'},404);
+ if(p==='/health'&&req.method==='GET')return json({ready:configured(env),version:'22.3'});
+ if(!p.startsWith('/api/')){
+  if(!['GET','HEAD'].includes(req.method))return json({error:'NOT_FOUND'},404);
+  const res=await env.ASSETS.fetch(req),h=new Headers(res.headers);for(const[k,v]of headers())h.set(k,v);
+  return new Response(res.body,{status:res.status,headers:h})
+ }
+ if(req.method==='POST'&&req.headers.get('Origin')!==ORIGIN||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'FORBIDDEN'},403);
+ if(!configured(env))return json({error:'NOT_CONFIGURED'},503);
+ if(p==='/api/login'&&req.method==='POST'){
+  let v;try{v=await body(req,2048)}catch{return json({error:'BAD_BODY'},400)}
+  const r=await auth(env,{action:'login',username:v?.username,password:v?.password}),x=await r.json();
+  if(!r.ok)return json(x,r.status);
+  return json({connected:true,expiresAt:x.expiresAt},200,{'Set-Cookie':cookie(x.token,TTL)})
+ }
+ const token=credential(req);
+ if(p==='/api/logout'&&req.method==='POST'){if(token)await auth(env,{action:'logout',token});return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
+ const check=await auth(env,{action:'check',token});if(!check.ok)return json({error:'LOGIN_REQUIRED'},401,{'Set-Cookie':cookie('',0)});
+ if(p==='/api/session'&&req.method==='GET')return json({...await check.json(),sheet:env.SHEET_ID});
+ let tail,data;
+ if(p==='/api/read'&&req.method==='GET')tail=readPath();
+ else if(p==='/api/update'&&req.method==='POST'){try{data=await body(req);if(!validUpdate(data))throw Error()}catch{return json({error:'BAD_UPDATE'},400)}tail=':batchUpdate'}
+ else return json({error:'NOT_FOUND'},404);
+ const request=async(force)=>fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(env.SHEET_ID)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+await googleToken(env,force),...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
+ let r=await request(false);if(r.status===401&&!data)r=await request(true);
+ if(!r.ok)return json({error:'SHEETS_ERROR',status:r.status},502);
+ return json(await r.json())
+}
+export default {async fetch(req,env){try{return await handle(req,env)}catch{return json({error:'SERVICE_UNAVAILABLE'},503)}}};
+export {validUpdate,passwordHash};

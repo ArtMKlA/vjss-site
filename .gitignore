@@ -1,0 +1,6 @@
+.deploy-secrets-*.json
+.env*
+.dev.vars*
+*service-account*.json
+.wrangler/
+node_modules/

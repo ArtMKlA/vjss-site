@@ -14,9 +14,9 @@ return '<svg class="land" aria-hidden="true" viewBox="0 0 900 310" preserveAspec
 const titles=['Обзор','Сообщества','Материалы','Журнал','Настройки'],keys=['home','group','photo','log','gear'],steps=['Проверка','Радар ВК','Тексты','Фотографии','Публикации'],syms=['check','radar','write','photo','send'],colors=['#83c6fa','#ba94fb','#e7ac63','#69c9b4','#ef898a','#7f9ef1'];
 const rowIcon=(k,i)=>'<span class="ic" style="color:'+colors[i%6]+'">'+icon(k)+'</span>';
 let view=0,live=false,busy=false,token='',epoch=0,expire,readSeq=0,mat=null,config={},restoring=false,authPending=false,expiresAt=0;
-const SESSION_KEY='vujisGoogleSession.v1';
+
 try{const savedView=Number(sessionStorage.getItem('vujisView'));if(Number.isInteger(savedView)&&savedView>=0&&savedView<titles.length)view=savedView}catch{}
-try{config=JSON.parse(localStorage.vujisConfig||'{}');document.body.classList.toggle('light',localStorage.vujisTheme==='light')}catch{}
+try{document.body.classList.toggle('light',localStorage.vujisTheme==='light')}catch{}
 function example(){return {system:'Пауза',cmd:'По плану',contact:'Пример',stamp:'',groups:['Дом и уют','Автомобили','Мастерская','Путешествия','Городские прогулки','Спорт'].map((name,i)=>['demo'+i,name,'',i===4?'Пауза':'Проверка','19:00','Демо']),logs:steps.map((s,i)=>[s,['Готово','Готово','Готово','Проверить','Ожидание'][i],['09:00','09:10','09:20','09:30','10:00'][i],['Настройки проверены','Найдено 8 источников','Подготовлено 3 текста','Кадр ожидает проверки','Нет одобренных заданий'][i]])}}
 let db=example();
 const pill=s=>'<span class="pill '+(s==='Готово'||s==='Работа'?'':s==='Ошибка'?'bad':/Провер|Пауза/.test(s)?'warn':'grey')+'">'+esc(s)+'</span>';
@@ -31,14 +31,17 @@ const log=(r,i)=>'<div class="row">'+rowIcon(syms[i],i)+'<div class="grow"><stro
 
 function draw(){
 $('#nav').innerHTML=titles.map((t,i)=>btn('n'+i,t,i===view?'sel':'',keys[i])).join('');
-$('#login').textContent=restoring?'Восстанавливаю…':authPending?'Вход в Google…':(live||token)?'Выйти':'Подключить Google';$('#login').disabled=restoring||authPending;$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');
-$('#mode').innerHTML=restoring?'Восстановление сеанса Google':token&&!live?'Данные Google недоступны':live?'Центр управления':'<b>Деморежим</b> · Пример данных';$('#heading').textContent=view?titles[view]:'Обзор системы';
-$('#foot').textContent=live?'Последний опрос · '+(db.stamp||'нет данных'):'Изменения только в демо';
+$('#login').textContent=restoring?'Восстанавливаю…':authPending?'Вход…':(live||token)?'Выйти':'Войти';$('#login').disabled=restoring||authPending;$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');
+$('#mode').innerHTML=restoring?'Проверка сеанса':token&&!live?'Данные недоступны':live?'Центр управления':'Личный кабинет';$('#heading').textContent=view?titles[view]:'Обзор системы';
+$('#foot').textContent=live?'Последний опрос · '+(db.stamp||'нет данных'):'';
 let paused=db.system==='Пауза',late=live&&(delay()>25||delay() < -2),groups=db.groups,logs=db.logs;
 const head=(t,i)=>'<div class="line sectionHead"><h2>'+t+'</h2>'+btn('n'+i,'Все','bare','next')+'</div>';
 let html='';
+if(!token&&!restoring){
+ $('#view').innerHTML='<section class="prose"><h2>Вход в VUJIS</h2><p>Введите логин и пароль для доступа к панели управления.</p>'+btn('signIn','Войти','primary')+'</section>';$('#refresh').disabled=true;return;
+}
 if(restoring&&!live||token&&!live){
- $('#view').innerHTML='<section class="prose"><h2>Подключение Google</h2><p>'+ (restoring?'Загружаю рабочие данные…':'Данные ещё не получены. Нажмите «Обновить».')+'</p></section>';$('#refresh').disabled=restoring||busy;return;
+ $('#view').innerHTML='<section class="prose"><h2>Подключение VUJIS</h2><p>'+ (restoring?'Загружаю рабочие данные…':'Данные ещё не получены. Нажмите «Обновить».')+'</p></section>';$('#refresh').disabled=restoring||busy;return;
 }
 if(!view){
 html='<div class="hero">'+pill(paused?'Пауза':late?'Нет свежих данных':'По расписанию')+'<h2>'+(paused?'Система на паузе':late?'Проверьте связь':'Расписание включено')+'</h2><p>'+esc(live?(db.contact+' · '+db.stamp+(late?' · Ответ устарел или отсутствует':'')):'Попробуйте управление на примере. Для работы со своими сообществами подключите Google.')+'</p><div class="actions">'+btn('system',paused?'Возобновить':'На паузу','primary',paused?'play':'pause')+btn('cmd','Запустить этап','alt','bolt')+'</div>'+land()+'</div>';
@@ -46,7 +49,7 @@ html+='<div class="metrics">'+[['Сообществ',groups.length,'group'],['В
 }else if(view===1)html='<div class="line"><p class="muted">Режим, ID и время публикации</p>'+btn('add','Добавить','primary')+'</div><div class="cards">'+groups.map((g,i)=>group(g,i,true)).join('')+'</div>'+note('Для нового персонажа потребуется паспорт и эталон. Диспетчер 22.2 поддерживает шесть исходных профилей.');
 else if(view===2)html=radarFeed()+materials();
 else if(view===3)html='<section>'+headLog()+logs.map(log).join('')+'</section>'+note('Показан последний результат каждого этапа. Команда следующего цикла — '+db.cmd+'. Опрос каждые 10 минут при включённом диспетчере.');
-else html='<section class="prose"><h2>Подключение</h2><p>'+(live?'Доступ к таблице подтверждён.':'Сейчас показан пример. Рабочие данные доступны после входа в Google.')+'</p><div class="actions">'+btn('config','Настроить Google','primary')+btn('sheet','Открыть таблицу')+btn('forget','Сбросить настройки')+'</div><details open><summary>Первое подключение</summary><p>В проекте Google Cloud включите Google Sheets API. Создайте OAuth-клиент типа «Веб-приложение». В разрешённые источники JavaScript добавьте '+esc(location.origin)+'. Если приложение в тестовом режиме, добавьте свой адрес в тестовые пользователи.</p><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud → Клиенты</a><p>Нужны только публичный Client ID и ссылка на вашу таблицу. Настройки сохраняются в этом браузере. Краткоживущий токен сохраняется только в сеансе этой вкладки при обновлении страницы. После истечения срока или выхода потребуется подключение Google. Не используйте на общедоступном устройстве.</p></details><details><summary>Как работает управление</summary><p>Команды записываются в лист «Центр» для диспетчера 22.2. Пауза влияет на новые задачи. Отложенные записи в ВК остаются. Для отправки нужны работающий ноутбук, режим «Работа», одобренные материалы и локальный LIVE.</p></details></section>';
+else html='<section class="prose"><h2>Подключение</h2><p>'+(live?'Доступ к таблице подтверждён.':'Загружаю данные…')+'</p><div class="actions">'+btn('sheet','Открыть таблицу')+btn('signOut','Выйти')+'</div><details><summary>Как работает управление</summary><p>Команды записываются в лист «Центр» для диспетчера. Пауза влияет на новые задачи. Отложенные записи в ВК остаются. Для отправки нужны работающий ноутбук, режим «Работа», одобренные материалы и локальный LIVE.</p></details></section>';
 $('#view').innerHTML=html;$('#refresh').disabled=busy||restoring
 }
 function headLog(){return '<div class="line sectionHead"><h2>Этапы · МСК</h2>'+btn('cmd','Команда','','bolt')+'</div>'}
@@ -83,119 +86,39 @@ $('form').onsubmit=async e=>{e.preventDefault();if(busy)return;let b=e.submitter
 function sel(label,k,options,v){return '<label>'+label+'<select name="'+k+'">'+options.map(o=>'<option '+(o===v?'selected':'')+'>'+o+'</option>').join('')+'</select></label>'}
 function field(label,k,v,req=true){return '<label>'+label+'<input autocomplete="off" name="'+k+'" '+(req?'required':'')+' value="'+esc(v)+'"></label>'}
 const demo=()=>live?'':note('Демо. Команда останется в этой вкладке.');
-function configure(){
-openForm('Настроить Google',field('OAuth Client ID для сайта','client',config.client)+field('Ссылка на Google Таблицу','sheet',config.sheet)+'<p>Вводить Client Secret, пароли и токены не нужно. Доступ к листам будет запрошен при входе. Используйте личное устройство.</p>','Сохранить',v=>{
-let m=v.sheet.trim().match(/^(?:https:\/\/docs\.google\.com\/spreadsheets\/d\/)?([\w-]{25,100})(?:\/.*)?$/);
-if(!m||!/^\d+-[a-z0-9-]+\.apps\.googleusercontent\.com$/i.test(v.client.trim()))throw Error('Проверьте Web Client ID и ссылку на таблицу.');
-logout();config={client:v.client.trim(),sheet:m[1]};localStorage.vujisConfig=JSON.stringify(config);info('Настройки сохранены. Нажмите «Подключить Google».');sdk().catch(()=>{});modal.close()})
+async function request(path,data){
+ const r=await fetch(path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+ const v=await r.json().catch(()=>({}));if(!r.ok){
+  const messages={LOGIN_FAILED:'Неверный логин или пароль.',RATE_LIMIT:'Слишком много попыток. Подождите 5 минут.',LOGIN_REQUIRED:'Сеанс завершён. Войдите снова.',NOT_CONFIGURED:'Подключение панели ещё не настроено.',SHEETS_ERROR:'Нет доступа к таблице. Код Google '+(v.status||''),SERVICE_UNAVAILABLE:'Сервис временно недоступен.',BAD_UPDATE:'Команда не прошла проверку.'};
+  const err=Error(messages[v.error]||'Ошибка подключения. Код '+r.status);err.status=r.status;throw err
+ }return v;
 }
-let loading;
-function sdk(){if(window.google?.accounts?.oauth2)return Promise.resolve();return loading??=new Promise((resolve,reject)=>{let s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.onload=resolve;s.onerror=()=>{loading=null;reject(Error('Не удалось загрузить вход Google'))};document.head.append(s)})}
-function forgetSession(){try{sessionStorage.removeItem(SESSION_KEY)}catch{}}
-function rememberSession(){
- try{sessionStorage.setItem(SESSION_KEY,JSON.stringify({token,expiresAt,client:config.client,sheet:config.sheet}))}catch{}
-}
-function logout(){cancelLogin();epoch++;readSeq++;clearTimeout(expire);forgetSession();token='';expiresAt=0;restoring=false;authPending=false;live=false;busy=false;db=example();mat=null;modal.close();draw();info('')}
-function endSession(message){logout();info(message)}
-function armExpiry(key){
- clearTimeout(expire);
- expire=setTimeout(()=>{if(key===epoch)endSession('Сеанс Google завершён. Подключитесь снова.')},Math.max(0,expiresAt-Date.now()));
-}
+function resetSession(){epoch++;readSeq++;clearTimeout(expire);token='';expiresAt=0;restoring=false;authPending=false;live=false;busy=false;db=example();mat=null;config={};modal.close();draw()}
+function endSession(message){resetSession();info(message)}
+async function logout(){if(busy)return;await request('/api/logout',{});resetSession();info('Вы вышли из VUJIS.')}
+function armExpiry(key){clearTimeout(expire);expire=setTimeout(()=>{if(key===epoch)endSession('Сеанс завершён. Войдите снова.')},Math.max(0,expiresAt-Date.now()))}
 async function restore(){
- let saved;
- try{saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null')}catch{}
- if(!saved||saved.client!==config.client||saved.sheet!==config.sheet||typeof saved.token!=='string'||!saved.token||!Number.isFinite(saved.expiresAt)||saved.expiresAt<=Date.now()){forgetSession();return}
- const key=++epoch;
- token=saved.token;expiresAt=saved.expiresAt;restoring=true;armExpiry(key);draw();
- try{await refresh(true)}
- catch(e){
- if(key!==epoch)return;
- if(e.status===401||e.status===403){endSession(e.message);return}
- info('Не удалось восстановить данные. '+e.message+' Нажмите «Обновить».');
- }finally{if(key===epoch){restoring=false;draw()}}
+ const key=++epoch;restoring=true;draw();
+ try{
+  const v=await request('/api/session');if(key!==epoch)return;
+  token='connected';config.sheet=v.sheet;expiresAt=v.expiresAt;armExpiry(key);await refresh(true)
+ }catch(e){if(key===epoch){if(e.status===401)resetSession();else info(e.message)}}
+ finally{if(key===epoch){restoring=false;draw()}}
 }
-const LOGIN_MARK='vujisGooglePending';
-function markLogin(active){
- try{if(active)sessionStorage.setItem(LOGIN_MARK,String(Date.now()));else sessionStorage.removeItem(LOGIN_MARK)}catch{}
+function signIn(){
+ if(authPending||restoring||token)return;
+ openForm('Вход в VUJIS','<label>Логин<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="80"></label><label>Пароль<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>','Войти',async v=>{
+ authPending=true;
+ try{await request('/api/login',{username:v.username.trim(),password:v.password});modal.close();await restore()}
+ finally{authPending=false;draw()}
+ })
 }
-function loginInterrupted(){
- try{const t=Number(sessionStorage.getItem(LOGIN_MARK));return t>0&&Date.now()-t<600000}catch{return false}
-}
-let cancelLogin=()=>{};
-async function login(){
-if(restoring||authPending)return;
-if(live||token){logout();return}
-if(!config.client||!config.sheet){view=4;draw();configure();return}
-if(!window.google?.accounts?.oauth2){info('Загружаю Google…');await sdk();info('Google готов. Нажмите «Подключить Google» ещё раз.');return}
-const key=++epoch;
-authPending=true;
-cancelLogin();
-let finished=false,away=false,returnTimer;
-function resumed(){
- if(document.hidden){away=true;return}
- if(!away||finished||!authPending||key!==epoch)return;
- clearTimeout(returnTimer);
- returnTimer=setTimeout(()=>{
-  if(!document.hidden)release('Google не вернул ответ на вкладку VUJIS. Можно повторить вход. [G2]');
- },4000);
-}
-function cleanup(){
- clearTimeout(timer);clearTimeout(returnTimer);markLogin(false);
- document.removeEventListener?.('visibilitychange',resumed);
- cancelLogin=()=>{};
-}
-document.addEventListener('visibilitychange',resumed);
-cancelLogin=cleanup;
-function release(message){
- if(key!==epoch||finished||!authPending)return;
- cleanup();authPending=false;draw();info(message);
-}
-const timer=setTimeout(()=>release('Google пока не ответил. Можно повторить вход. [G3]'),90000);
-try{
-const client=google.accounts.oauth2.initTokenClient({
- client_id:config.client,scope:'https://www.googleapis.com/auth/spreadsheets',
- include_granted_scopes:false,
- error_callback:e=>{
-  if(key!==epoch||finished)return;
-  clearTimeout(timer);
-  if(e?.type==='popup_closed'){
-   // The Google message may arrive after Safari resumes the original tab.
-   setTimeout(()=>release('Окно Google закрылось без ответа. [G1]'),1500);
-  }else release(e?.type==='popup_failed_to_open'?'Браузер заблокировал окно Google. Разрешите всплывающие окна для vujis.ru.':'Не удалось открыть вход Google. Попробуйте ещё раз.');
- },
- callback:async r=>{
-if(key!==epoch||finished)return;
-finished=true;cleanup();authPending=false;
-if(r.error){draw();return info(r.error==='access_denied'?'Доступ к таблицам не предоставлен.':'Google не завершил вход. Повторите попытку.')}
-const ttl=Number(r.expires_in);
-if(!r.access_token||!Number.isFinite(ttl)||ttl<=30){draw();return info('Вход не выполнен. Проверьте настройки клиента Google.')}
-token=r.access_token;expiresAt=Date.now()+Math.min(ttl-30,3600)*1000;
-armExpiry(key);restoring=true;draw();
-try{await refresh(true);if(key===epoch)rememberSession()}catch(e){if(key===epoch)endSession(e.message)}
-finally{if(key===epoch){restoring=false;draw()}}
-}});
-markLogin(true);
-client.requestAccessToken({prompt:'select_account'});
-if(!finished&&key===epoch){info('');draw()}
-}catch(e){cleanup();finished=true;if(key===epoch){authPending=false;draw()}throw e}
-}
+async function login(){if(restoring||authPending)return;if(token)return logout();signIn()}
 async function api(tail,data){
-const key=epoch;if(!token||Date.now()>=expiresAt){const e=Error('Сеанс Google истёк. Подключитесь снова.');e.status=401;throw e}
-const r=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(config.sheet)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+token,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(18000)});
-if(!r.ok){
-let e;try{e=(await r.json()).error}catch{}
-const reasons=(e?.details||[]).map(x=>x.reason).concat((e?.errors||[]).map(x=>x.reason));
-const msg=String(e?.message||'');
-let hint='Проверьте доступ к таблице и повторите вход.';
-if(reasons.includes('SERVICE_DISABLED')||reasons.includes('accessNotConfigured')||/API has not been used|API.*disabled/i.test(msg))hint='Google Sheets API выключен. Включите его в том же проекте Google Cloud, где создан Client ID.';
-else if(reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT')||reasons.includes('insufficientPermissions')||/insufficient authentication scopes/i.test(msg))hint='Не выдано право на работу с таблицами. Повторите вход и разрешите доступ к Google Sheets.';
-else if(r.status===403)hint='Google отказал в доступе. Проверьте, что выбран аккаунт с правом редактирования таблицы.';
-else if(r.status===401)hint='Сеанс Google истёк. Подключитесь снова.';
-else if(r.status===404)hint='Таблица не найдена или недоступна этому аккаунту. Проверьте ссылку и права.';
-else if(r.status===429)hint='Превышен лимит запросов Google. Попробуйте через минуту.';
-const err=Error('Google Sheets · '+r.status+'. '+hint);err.status=r.status;if(r.status===401&&key===epoch)endSession(err.message);throw err;
+ const key=epoch;if(!token||Date.now()>=expiresAt){const e=Error('Сеанс завершён. Войдите снова.');e.status=401;throw e}
+ try{const v=await request(data===undefined?'/api/read':'/api/update',data);if(key!==epoch)throw Error('Сеанс изменён.');return v}
+ catch(e){if(e.status===401&&key===epoch)endSession(e.message);throw e}
 }
-const v=await r.json();if(key!==epoch)throw Error('Сеанс изменён.');return v}
 async function read(){
 const q=new URLSearchParams();for(const r of ["'Центр'!A1:D50","'Сообщества'!A1:F"])q.append('ranges',r);
 const [center,list]=(await api(':batchGet?'+q)).valueRanges.map(v=>v.values||[]);
@@ -203,10 +126,10 @@ if(! /22\.[12]$/.test(String(center?.[0]?.[0]||'').trim())||!['Пауза','По
 const groups=list.slice(1).map((g,i)=>[...Array.from({length:6},(_,j)=>g[j]||''),i+2]).filter(g=>g[0]);
 return {groups,radar:/^VUJIS RADAR 22\.2(?:\.\d+)?$/.test(String(center[32]?.[0]||''))?center.slice(32,50).map(r=>Array.isArray(r)?r:[]):null,system:center[1][1],cmd:center[2][1],contact:center[1][3],stamp:center[2][3],logs:center.slice(6,11),last:list.length}}
 async function refresh(first=false){
-if(!first&&!live&&!token){info('Деморежим. Подключите Google, чтобы получать данные n8n.');return}
+if(!first&&!live&&!token){info('Войдите в VUJIS, чтобы получать данные n8n.');return}
 if(busy)return;
 const seq=++readSeq,next=await read();if(seq!==readSeq)return;
-db=next;live=true;rememberSession();info('');draw()
+db=next;live=true;info('');draw()
 }
 async function change(mutator){
 if(busy||restoring)return;
@@ -265,7 +188,7 @@ else throw Error();
 info('');draw()
 }catch{mat=null;draw();info('Нужен JSON выпуска или радара до 7 МБ.')}};f.click()}
 function sheet(){
-if(!config.sheet){configure();return}
+if(!config.sheet)return;
 window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(config.sheet)+'/edit#gid=220122','_blank','noopener,noreferrer')
 }
 document.addEventListener('click',e=>{
@@ -274,9 +197,12 @@ if(!a)return;
 if(a==='radarRefresh'&&!restoring)return sync();
 if(restoring&&!/^n\d$/.test(a)&&a!=='close')return;
 if(a==='close')return modal.close();
+if(a==='signIn')return signIn();
+if(!token)return;
+if(a==='signOut')return logout().catch(e=>info(e.message));
 if(/^n\d$/.test(a)){view=Number(a[1]);try{sessionStorage.setItem('vujisView',String(view))}catch{}draw();info('');window.scrollTo(0,0);return}
 if(/^g\d+$/.test(a))return edit(Number(a.slice(1)));
-({system,cmd,add:()=>edit(-1),config:configure,sheet,clear:()=>{mat=null;draw()},upload,forget:()=>{logout();config={};localStorage.removeItem('vujisConfig');info('Настройки подключения удалены.')}})[a]?.()
+({system,cmd,add:()=>edit(-1),sheet,clear:()=>{mat=null;draw()},upload})[a]?.()
 });
 $('#theme').onclick=()=>{const light=document.body.classList.toggle('light');localStorage.vujisTheme=light?'light':'dark';draw()};
 $('#login').onclick=()=>login().catch(e=>info(e.message));
@@ -285,8 +211,6 @@ $('#refresh').onclick=sync;
 setInterval(()=>{if((live||token)&&!restoring&&!document.hidden&&!modal.open&&!busy)sync()},60000);
 setInterval(()=>{$('#clock').textContent=msk()},10000);
 $('#clock').textContent=msk();draw();
-if(config.client)sdk().catch(()=>{});
-if(loginInterrupted()){markLogin(false);info('Вкладка VUJIS перезагрузилась во время входа. Повторите вход. [G4]')}
 restore();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(live||token)&&!restoring&&!busy&&!modal.open)sync()});
 
