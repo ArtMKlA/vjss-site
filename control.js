@@ -114,25 +114,46 @@ async function restore(){
  info('Не удалось восстановить данные. '+e.message+' Нажмите «Обновить».');
  }finally{if(key===epoch){restoring=false;draw()}}
 }
+let chooseAccount=false;
 async function login(){
 if(restoring||authPending)return;
-if(live||token){logout();return}
+if(live||token){chooseAccount=true;logout();return}
 if(!config.client||!config.sheet){view=4;draw();configure();return}
 if(!window.google?.accounts?.oauth2){info('Загружаю Google…');await sdk();info('Google готов. Нажмите «Подключить Google» ещё раз.');return}
 const key=++epoch;
-authPending=true;draw();
+authPending=true;
+let finished=false;
+function release(message){
+ if(key!==epoch||finished)return;
+ authPending=false;draw();info(message);
+}
+const timer=setTimeout(()=>release('Google пока не ответил. Можно повторить вход.'),90000);
 try{
-google.accounts.oauth2.initTokenClient({client_id:config.client,scope:'https://www.googleapis.com/auth/spreadsheets',include_granted_scopes:false,error_callback:()=>{if(key===epoch){authPending=false;draw();info('Окно входа закрыто или заблокировано.')}},callback:async r=>{
-if(key!==epoch)return;
-authPending=false;
+const client=google.accounts.oauth2.initTokenClient({
+ client_id:config.client,scope:'https://www.googleapis.com/auth/spreadsheets',
+ include_granted_scopes:false,prompt:chooseAccount?'select_account':'',
+ error_callback:e=>{
+  if(key!==epoch||finished)return;
+  clearTimeout(timer);
+  if(e?.type==='popup_closed'){
+   // The Google message may arrive after Safari resumes the original tab.
+   setTimeout(()=>release('Окно Google закрылось до завершения входа. Повторите вход.'),1500);
+  }else release(e?.type==='popup_failed_to_open'?'Браузер заблокировал окно Google. Разрешите всплывающие окна для vujis.ru.':'Не удалось открыть вход Google. Попробуйте ещё раз.');
+ },
+ callback:async r=>{
+if(key!==epoch||finished)return;
+finished=true;clearTimeout(timer);authPending=false;
+if(r.error){draw();return info(r.error==='access_denied'?'Доступ к таблицам не предоставлен.':'Google не завершил вход. Повторите попытку.')}
 const ttl=Number(r.expires_in);
 if(!r.access_token||!Number.isFinite(ttl)||ttl<=30){draw();return info('Вход не выполнен. Проверьте настройки клиента Google.')}
-token=r.access_token;expiresAt=Date.now()+Math.min(ttl-30,3600)*1000;
+chooseAccount=false;token=r.access_token;expiresAt=Date.now()+Math.min(ttl-30,3600)*1000;
 armExpiry(key);restoring=true;draw();
 try{await refresh(true);if(key===epoch)rememberSession()}catch(e){if(key===epoch)endSession(e.message)}
 finally{if(key===epoch){restoring=false;draw()}}
-}}).requestAccessToken({prompt:'select_account'})
-}catch(e){if(key===epoch){authPending=false;draw()}throw e}
+}});
+client.requestAccessToken();
+if(!finished&&key===epoch){info('');draw()}
+}catch(e){clearTimeout(timer);finished=true;if(key===epoch){authPending=false;draw()}throw e}
 }
 async function api(tail,data){
 const key=epoch;if(!token||Date.now()>=expiresAt){const e=Error('Сеанс Google истёк. Подключитесь снова.');e.status=401;throw e}
