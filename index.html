@@ -16,7 +16,7 @@ summary{cursor:pointer;font-weight:600}details p{white-space:pre-wrap}footer{mar
 @media(max-width:720px){.grid{grid-template-columns:1fr 1fr;gap:8px}article,aside{padding:14px}article{font-size:14px}section{gap:7px}b{font-size:29px}strong{font-size:18px}button{font-size:14px;padding:10px}header>div{height:66px}nav{margin:14px 0}}
 </style></head>
 <body><header><div><strong>VUJIS</strong><div class="line"><button id="clear" hidden>Очистить</button><button class="primary" id="open">＋ Отчёты</button></div></div></header>
-<main><h1>Панель автоматизации</h1><p id="note">Локальный просмотр · Нет подключения к n8n</p><p id="msg" role="status"></p>
+<main><h1>Панель автоматизации</h1><p id="note">Локальный просмотр · Нет подключения к n8n</p><button id="folder">Подключить папку</button> <span id="sync" role="status"></span><p id="msg" role="status"></p>
 <input type="file" id="pick" accept=".json" multiple hidden>
 <nav aria-label="Разделы"></nav><div id="view"></div>
 <footer>Файлы читаются в памяти этой вкладки. После обновления страницы их нужно выбрать снова. Панель не отправляет данные и не запускает публикации.</footer></main>
@@ -42,7 +42,7 @@ function draw(){
  if(!tab){
  const grid=add(view,'div','','grid');
  for(const [k,v] of [['Сообщества',p?.length],['Темы в запасе',total('topics')],['Черновики',total('posts')],['Задания на видео',p?.filter(x=>x.video).length]])add(add(grid,'article',k),'b',v??'—');
- if(!Object.keys(db).length){let a=panel('Откройте отчёты из 02_Executions');a.id='intro';add(a,'p','Перетащите JSON сюда или выберите несколько файлов сразу.');add(a,'button','Посмотреть пример').onclick=()=>{demo=true;db=sample();draw()};return}
+ if(!Object.keys(db).length){let a=panel('Откройте отчёты из 02_Executions');a.id='intro';add(a,'p','Выберите папку 02_Executions в Google Drive для компьютера. Или перетащите JSON сюда или выберите несколько файлов сразу.');add(a,'button','Посмотреть пример').onclick=()=>{stop();epoch++;demo=true;db=sample();draw()};return}
  let a=panel('Состояние системы');
  row(a,'Запуски за сутки',d?d.executions.total+' · сбоев '+err(d.executions.by_status):'Нет отчёта',!!err(d?.executions.by_status));
  row(a,'Радар ВК',r?when(r.time):'Нет отчёта',!r);
@@ -78,7 +78,52 @@ function type(r){
  if(r?.package_sha256&&r.execution_id&&r.status)return 'logs';
  throw Error()
 }
-async function load(files){
+let session=0,timer,signature='';
+const statusLine=$('#sync');
+function stop(){
+ delete $('#folder').dataset.live;session++;clearTimeout(timer);signature='';statusLine.textContent='';
+ $('#folder').textContent='Подключить папку';$('#folder').disabled=false;
+}
+async function refresh(dir,id){
+ try{
+ const groups=new Map();
+ for await(const entry of dir.values()){
+ if(id!==session)return;
+ const key=entry.name.match(/^(vk_studio_|vk_products_|vk_smart_radar_|n8n_daily_|n8n_auto07_).*\.json$/i)?.[1].toLowerCase();
+ if(!key||entry.kind!=='file')continue;
+ const f=await entry.getFile(),arr=groups.get(key)||[];
+ arr.push(f);arr.sort((a,b)=>b.lastModified-a.lastModified);arr.length=Math.min(arr.length,key==='n8n_auto07_'?20:1);groups.set(key,arr)
+ }
+ if(id!==session)return;
+ const files=[...groups.values()].flat().sort((a,b)=>a.name.localeCompare(b.name));
+ const hash=JSON.stringify(files.map(f=>[f.name,f.lastModified,f.size]));
+ if(!files.length){signature='';db={};draw();statusLine.textContent='В папке нет отчётов. Проверю через минуту.'}
+ else{
+ if(signature!==hash){
+ await load(files,true);
+ if(id!==session)return;
+ if($('#msg').textContent)throw Error();
+ signature=hash
+ }
+ statusLine.textContent='Папка подключена · Проверено в '+new Date().toLocaleTimeString('ru-RU')+' · Обновление каждую минуту'
+ }
+ }catch{
+ if(id!==session)return;
+ statusLine.textContent='Ошибка чтения. Данные могут устареть. Повтор через минуту.'
+ }
+ if(id===session)timer=setTimeout(()=>refresh(dir,id),60000)
+}
+$('#folder').onclick=async()=>{
+ if($('#folder').dataset.live){$('#clear').click();return}
+ if(!window.showDirectoryPicker){statusLine.textContent='Для папки откройте панель в Chrome или Edge на компьютере. Можно загрузить JSON вручную.';return}
+ try{
+ const dir=await window.showDirectoryPicker({mode:'read'});
+ if(dir.name!=='02_Executions'){statusLine.textContent='Выберите именно папку 02_Executions на Google Диске.';return}
+ $('#clear').click();$('#folder').dataset.live='1';$('#folder').textContent='Отключить папку';statusLine.textContent='Читаю отчёты…';await refresh(dir,session)
+ }catch(e){if(e.name!=='AbortError')statusLine.textContent='Не удалось открыть папку.'}
+};
+async function load(files,auto=false){
+ if(!auto)stop();
  const id=++epoch,next={files:[],logs:[]},times={};let skipped=0,bytes=0;
  for(const f of Array.from(files)){try{
  if(!/\.json$/i.test(f.name)||f.size>10000000||bytes+f.size>50000000)throw Error();bytes+=f.size;
@@ -89,11 +134,11 @@ async function load(files){
  }catch{skipped++}}
  if(id!==epoch)return;
  $('#msg').textContent=skipped?'Не прочитано файлов — '+skipped+'. Проверьте формат и размер.':'';
- if(!next.files.length)return;
- next.logs.sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));demo=false;db=next;tab=0;draw()
+ if(!next.files.length){if(auto){db={};draw()}return;}
+ next.logs.sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));demo=false;db=next;if(!auto)tab=0;draw()
 }
 tabs.forEach((t,i)=>add($('nav'),'button',t).onclick=()=>{tab=i;draw()});
 $('#open').onclick=()=>pick.click();pick.onchange=()=>{load([...pick.files]);pick.value=''};
-$('#clear').onclick=()=>{epoch++;demo=false;db={};tab=0;$('#msg').textContent='';draw()};
+$('#clear').onclick=()=>{stop();epoch++;demo=false;db={};tab=0;$('#msg').textContent='';draw()};
 document.ondragover=e=>e.preventDefault();document.ondrop=e=>{e.preventDefault();load(e.dataTransfer.files)};draw()
 </script></body></html>
