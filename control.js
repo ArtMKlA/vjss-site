@@ -85,7 +85,19 @@ try{await refresh(true)}catch(e){if(key===epoch){logout();info(e.message)}}
 async function api(tail,data){
 const key=epoch;if(!token)throw Error('Нужен вход в Google.');
 const r=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(config.sheet)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+token,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(18000)});
-if(!r.ok)throw Error('Google Sheets · '+r.status+'. Проверьте доступ к таблице, сеанс и включение Sheets API.');
+if(!r.ok){
+let e;try{e=(await r.json()).error}catch{}
+const reasons=(e?.details||[]).map(x=>x.reason).concat((e?.errors||[]).map(x=>x.reason));
+const msg=String(e?.message||'');
+let hint='Проверьте доступ к таблице и повторите вход.';
+if(reasons.includes('SERVICE_DISABLED')||reasons.includes('accessNotConfigured')||/API has not been used|API.*disabled/i.test(msg))hint='Google Sheets API выключен. Включите его в том же проекте Google Cloud, где создан Client ID.';
+else if(reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT')||reasons.includes('insufficientPermissions')||/insufficient authentication scopes/i.test(msg))hint='Не выдано право на работу с таблицами. Повторите вход и разрешите доступ к Google Sheets.';
+else if(r.status===403)hint='Google отказал в доступе. Проверьте, что выбран аккаунт с правом редактирования таблицы.';
+else if(r.status===401)hint='Сеанс Google истёк. Подключитесь снова.';
+else if(r.status===404)hint='Таблица не найдена или недоступна этому аккаунту. Проверьте ссылку и права.';
+else if(r.status===429)hint='Превышен лимит запросов Google. Попробуйте через минуту.';
+throw Error('Google Sheets · '+r.status+'. '+hint);
+}
 const v=await r.json();if(key!==epoch)throw Error('Сеанс изменён.');return v}
 async function read(){
 const q=new URLSearchParams();for(const r of ["'Центр'!A1:D11","'Сообщества'!A1:F"])q.append('ranges',r);
