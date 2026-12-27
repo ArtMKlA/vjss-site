@@ -13,7 +13,9 @@ for(let i=0;i<75;i++)stars+='<circle fill="#c6ffdb" opacity=".55" cx="'+(i*379%9
 return '<svg class="land" aria-hidden="true" viewBox="0 0 900 310" preserveAspectRatio="xMaxYMid slice"><defs><radialGradient id="glow"><stop stop-color="#acd993" stop-opacity=".44"/><stop offset="1" stop-color="#467665" stop-opacity="0"/></radialGradient><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#d5ff9b"/><stop offset="1" stop-color="#89daa5"/></linearGradient></defs><circle cx="664" cy="111" r="290" fill="url(#glow)"/>'+stars+'<g stroke="#c9f1bf" stroke-opacity=".23" fill="none"><circle cx="664" cy="111" r="93"/><circle cx="664" cy="111" r="142"/><circle cx="664" cy="111" r="202"/><path d="M318 111H890M664 0V230" stroke-dasharray="4 7"/></g><circle cx="664" cy="111" r="59" fill="url(#sun)"/><circle cx="571" cy="111" r="4" fill="#dcff9c"/>'+lines+'</svg>'}
 const titles=['Обзор','Сообщества','Материалы','Журнал','Настройки'],keys=['home','group','photo','log','gear'],steps=['Проверка','Радар ВК','Тексты','Фотографии','Публикации'],syms=['check','radar','write','photo','send'],colors=['#83c6fa','#ba94fb','#e7ac63','#69c9b4','#ef898a','#7f9ef1'];
 const rowIcon=(k,i)=>'<span class="ic" style="color:'+colors[i%6]+'">'+icon(k)+'</span>';
-let view=0,live=false,busy=false,token='',epoch=0,expire,readSeq=0,mat=null,config={};
+let view=0,live=false,busy=false,token='',epoch=0,expire,readSeq=0,mat=null,config={},restoring=false,authPending=false,expiresAt=0;
+const SESSION_KEY='vujisGoogleSession.v1';
+try{const savedView=Number(sessionStorage.getItem('vujisView'));if(Number.isInteger(savedView)&&savedView>=0&&savedView<titles.length)view=savedView}catch{}
 try{config=JSON.parse(localStorage.vujisConfig||'{}');document.body.classList.toggle('light',localStorage.vujisTheme==='light')}catch{}
 function example(){return {system:'Пауза',cmd:'По плану',contact:'Пример',stamp:'',groups:['Дом и уют','Автомобили','Мастерская','Путешествия','Городские прогулки','Спорт'].map((name,i)=>['demo'+i,name,'',i===4?'Пауза':'Проверка','19:00','Демо']),logs:steps.map((s,i)=>[s,['Готово','Готово','Готово','Проверить','Ожидание'][i],['09:00','09:10','09:20','09:30','10:00'][i],['Настройки проверены','Найдено 8 источников','Подготовлено 3 текста','Кадр ожидает проверки','Нет одобренных заданий'][i]])}}
 let db=example();
@@ -29,36 +31,45 @@ const log=(r,i)=>'<div class="row">'+rowIcon(syms[i],i)+'<div class="grow"><stro
 
 function draw(){
 $('#nav').innerHTML=titles.map((t,i)=>btn('n'+i,t,i===view?'sel':'',keys[i])).join('');
-$('#login').textContent=live?'Выйти':'Подключить Google';$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');
-$('#mode').innerHTML=live?'Центр управления':'<b>Деморежим</b> · Пример данных';$('#heading').textContent=view?titles[view]:'Обзор системы';
+$('#login').textContent=restoring?'Восстанавливаю…':authPending?'Вход в Google…':(live||token)?'Выйти':'Подключить Google';$('#login').disabled=restoring||authPending;$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');
+$('#mode').innerHTML=restoring?'Восстановление сеанса Google':token&&!live?'Данные Google недоступны':live?'Центр управления':'<b>Деморежим</b> · Пример данных';$('#heading').textContent=view?titles[view]:'Обзор системы';
 $('#foot').textContent=live?'Последний опрос · '+(db.stamp||'нет данных'):'Изменения только в демо';
 let paused=db.system==='Пауза',late=live&&(delay()>25||delay() < -2),groups=db.groups,logs=db.logs;
 const head=(t,i)=>'<div class="line sectionHead"><h2>'+t+'</h2>'+btn('n'+i,'Все','bare','next')+'</div>';
 let html='';
+if(restoring&&!live||token&&!live){
+ $('#view').innerHTML='<section class="prose"><h2>Подключение Google</h2><p>'+ (restoring?'Загружаю рабочие данные…':'Данные ещё не получены. Нажмите «Обновить».')+'</p></section>';$('#refresh').disabled=restoring||busy;return;
+}
 if(!view){
 html='<div class="hero">'+pill(paused?'Пауза':late?'Нет свежих данных':'По расписанию')+'<h2>'+(paused?'Система на паузе':late?'Проверьте связь':'Расписание включено')+'</h2><p>'+esc(live?(db.contact+' · '+db.stamp+(late?' · Ответ устарел или отсутствует':'')):'Попробуйте управление на примере. Для работы со своими сообществами подключите Google.')+'</p><div class="actions">'+btn('system',paused?'Возобновить':'На паузу','primary',paused?'play':'pause')+btn('cmd','Запустить этап','alt','bolt')+'</div>'+land()+'</div>';
 html+='<div class="metrics">'+[['Сообществ',groups.length,'group'],['В работе',groups.filter(g=>g[3]==='Работа').length,'play'],['Без ID',groups.filter(g=>!g[2]).length,'edit'],['Ошибок',logs.filter(r=>r[1]==='Ошибка').length,'log']].map(([t,n,k])=>'<article><div class="line">'+t+icon(k)+'</div><b>'+n+'</b></article>').join('')+'</div><div class="cols"><section>'+head('Сообщества',1)+groups.map((g,i)=>group(g,i)).join('')+'</section><section>'+head('Последние результаты',3)+logs.map(log).join('')+'</section></div>'
-}else if(view===1)html='<div class="line"><p class="muted">Режим, ID и время публикации</p>'+btn('add','Добавить','primary')+'</div><div class="cards">'+groups.map((g,i)=>group(g,i,true)).join('')+'</div>'+note('Для нового персонажа потребуется паспорт и эталон. Диспетчер 22.1 поддерживает шесть исходных профилей.');
+}else if(view===1)html='<div class="line"><p class="muted">Режим, ID и время публикации</p>'+btn('add','Добавить','primary')+'</div><div class="cards">'+groups.map((g,i)=>group(g,i,true)).join('')+'</div>'+note('Для нового персонажа потребуется паспорт и эталон. Диспетчер 22.2 поддерживает шесть исходных профилей.');
 else if(view===2)html=radarFeed()+materials();
 else if(view===3)html='<section>'+headLog()+logs.map(log).join('')+'</section>'+note('Показан последний результат каждого этапа. Команда следующего цикла — '+db.cmd+'. Опрос каждые 10 минут при включённом диспетчере.');
-else html='<section class="prose"><h2>Подключение</h2><p>'+(live?'Доступ к таблице подтверждён.':'Сейчас показан пример. Рабочие данные доступны после входа в Google.')+'</p><div class="actions">'+btn('config','Настроить Google','primary')+btn('sheet','Открыть таблицу')+btn('forget','Сбросить настройки')+'</div><details open><summary>Первое подключение</summary><p>В проекте Google Cloud включите Google Sheets API. Создайте OAuth-клиент типа «Веб-приложение». В разрешённые источники JavaScript добавьте '+esc(location.origin)+'. Если приложение в тестовом режиме, добавьте свой адрес в тестовые пользователи.</p><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud → Клиенты</a><p>Нужны только публичный Client ID и ссылка на вашу таблицу. Настройки сохраняются в этом браузере. Токен действует в памяти вкладки до выхода или истечения срока доступа.</p></details><details><summary>Как работает управление</summary><p>Команды записываются в лист «Центр» для диспетчера 22.1. Пауза влияет на новые задачи. Отложенные записи в ВК остаются. Для отправки нужны работающий ноутбук, режим «Работа», одобренные материалы и локальный LIVE.</p></details></section>';
-$('#view').innerHTML=html;$('#refresh').disabled=busy
+else html='<section class="prose"><h2>Подключение</h2><p>'+(live?'Доступ к таблице подтверждён.':'Сейчас показан пример. Рабочие данные доступны после входа в Google.')+'</p><div class="actions">'+btn('config','Настроить Google','primary')+btn('sheet','Открыть таблицу')+btn('forget','Сбросить настройки')+'</div><details open><summary>Первое подключение</summary><p>В проекте Google Cloud включите Google Sheets API. Создайте OAuth-клиент типа «Веб-приложение». В разрешённые источники JavaScript добавьте '+esc(location.origin)+'. Если приложение в тестовом режиме, добавьте свой адрес в тестовые пользователи.</p><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud → Клиенты</a><p>Нужны только публичный Client ID и ссылка на вашу таблицу. Настройки сохраняются в этом браузере. Краткоживущий токен сохраняется только в сеансе этой вкладки при обновлении страницы. После истечения срока или выхода потребуется подключение Google. Не используйте на общедоступном устройстве.</p></details><details><summary>Как работает управление</summary><p>Команды записываются в лист «Центр» для диспетчера 22.2. Пауза влияет на новые задачи. Отложенные записи в ВК остаются. Для отправки нужны работающий ноутбук, режим «Работа», одобренные материалы и локальный LIVE.</p></details></section>';
+$('#view').innerHTML=html;$('#refresh').disabled=busy||restoring
 }
 function headLog(){return '<div class="line sectionHead"><h2>Этапы · МСК</h2>'+btn('cmd','Команда','','bolt')+'</div>'}
 function radarFeed(){
- if(!live||!db.radar)return '';
+ if(!live)return '<section class="prose"><h2>Радар ВК</h2><p>'+ (restoring?'Восстанавливаю сеанс Google…':'Подключите Google, чтобы получать отчёты автоматически.')+'</p></section>';
+ if(!db.radar?.length){
+ const log=db.logs[1]||[],queued=db.cmd==='Радар';
+ return '<section class="prose"><div class="line"><h2>Радар ВК</h2>'+pill(log[1]||'Ожидание')+'</div><p>'+esc(queued?'Команда «Радар» в очереди. Ждём выполнения диспетчером.':'Первый отчёт ещё не получен.')+'</p><small>'+esc([log[2],log[3]].filter(x=>x&&x!=='—').join(' · '))+'</small><p>Данные появятся автоматически после записи в Google Sheets.</p>'+btn('radarRefresh','Обновить','','sync')+'</section>';
+ }
  const [head,...rows]=db.radar;
  let s='<section class="prose"><div class="line"><h2>Радар ВК</h2>'+pill(head[2]||'Ожидание')+'</div><small>'+esc(head[1])+' МСК · '+esc(head[3])+'</small>';
+ if(db.cmd==='Радар')s+='<p>Запрошен новый цикл. Ниже последний сохранённый отчёт.</p>';
+ else if(db.logs[1]?.[1]==='Ошибка')s+='<p>Последний запуск завершился ошибкой. Ниже предыдущий отчёт. '+esc(db.logs[1]?.[3]||'')+'</p>';
  let count=0;
  for(const [title,stats,signal,url] of rows){
  if(!/^https:\/\/vk\.com\/wall-\d+_\d+$/.test(url||''))continue;
  count++;
  s+='<div class="row"><div class="grow" style="overflow-wrap:anywhere"><a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(title||'Запись ВК')+'</a><small>'+esc(stats)+'</small><small style="color:inherit">'+esc(signal)+'</small></div></div>';
  }
- return s+(count?'':'<p>Пока нет подходящих записей. Подробности в журнале.</p>')+'</section>';
+ return s+(count?'':'<p>Пока нет подходящих записей. Подробности в журнале.</p>')+'<div class="actions">'+btn('radarRefresh','Обновить','','sync')+'</div></section>';
 }
 function materials(){
-let s='<section class="prose"><h2>Просмотр выпуска</h2><p>Откройте скачанный отчёт vk_studio_19 или vk_smart_radar в формате JSON. Файл обрабатывается в этой вкладке.</p>'+btn('upload','Открыть отчёт','primary','photo');
+let s='<section class="prose"><h2>Просмотр выпуска</h2><p>Дополнительно можно открыть локальный JSON-отчёт. Радар выше обновляется автоматически из Google Sheets.</p>'+btn('upload','Открыть отчёт','primary','photo');
 if(mat){s+=' '+btn('clear','Закрыть')+'<p>Локальный файл · '+esc(mat.day||mat.time)+'</p>';
 if(mat.profiles)for(let p of mat.profiles)s+='<details><summary>'+esc(p.name)+' · '+p.posts.length+' постов</summary>'+p.posts.map(a=>'<h3>'+esc(a.title)+'</h3><p>'+esc(a.text)+'</p>').join('')+'<h3>Клип дня</h3><p>'+esc(p.video?.description||p.video?.title)+'</p></details>';
 else for(let t of mat.top)s+='<div class="row"><div class="grow">'+esc(t.topic)+'<small>'+esc(t.views)+' просмотров · '+esc(t.rate??'—')+' в час</small></div>'+(/^https:\/\/vk\.com\/wall-\d+_\d+$/.test(t.url)?'<a href="'+esc(t.url)+'" target="_blank" rel="noopener">ВК</a>':'')+'</div>'}
@@ -80,22 +91,51 @@ logout();config={client:v.client.trim(),sheet:m[1]};localStorage.vujisConfig=JSO
 }
 let loading;
 function sdk(){if(window.google?.accounts?.oauth2)return Promise.resolve();return loading??=new Promise((resolve,reject)=>{let s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.onload=resolve;s.onerror=()=>{loading=null;reject(Error('Не удалось загрузить вход Google'))};document.head.append(s)})}
-function logout(){epoch++;readSeq++;clearTimeout(expire);token='';live=false;busy=false;db=example();mat=null;modal.close();draw();info('')}
+function forgetSession(){try{sessionStorage.removeItem(SESSION_KEY)}catch{}}
+function rememberSession(){
+ try{sessionStorage.setItem(SESSION_KEY,JSON.stringify({token,expiresAt,client:config.client,sheet:config.sheet}))}catch{}
+}
+function logout(){epoch++;readSeq++;clearTimeout(expire);forgetSession();token='';expiresAt=0;restoring=false;authPending=false;live=false;busy=false;db=example();mat=null;modal.close();draw();info('')}
+function endSession(message){logout();info(message)}
+function armExpiry(key){
+ clearTimeout(expire);
+ expire=setTimeout(()=>{if(key===epoch)endSession('Сеанс Google завершён. Подключитесь снова.')},Math.max(0,expiresAt-Date.now()));
+}
+async function restore(){
+ let saved;
+ try{saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null')}catch{}
+ if(!saved||saved.client!==config.client||saved.sheet!==config.sheet||typeof saved.token!=='string'||!saved.token||!Number.isFinite(saved.expiresAt)||saved.expiresAt<=Date.now()){forgetSession();return}
+ const key=++epoch;
+ token=saved.token;expiresAt=saved.expiresAt;restoring=true;armExpiry(key);draw();
+ try{await refresh(true)}
+ catch(e){
+ if(key!==epoch)return;
+ if(e.status===401||e.status===403){endSession(e.message);return}
+ info('Не удалось восстановить данные. '+e.message+' Нажмите «Обновить».');
+ }finally{if(key===epoch){restoring=false;draw()}}
+}
 async function login(){
-if(live){logout();return}
+if(restoring||authPending)return;
+if(live||token){logout();return}
 if(!config.client||!config.sheet){view=4;draw();configure();return}
 if(!window.google?.accounts?.oauth2){info('Загружаю Google…');await sdk();info('Google готов. Нажмите «Подключить Google» ещё раз.');return}
 const key=++epoch;
-google.accounts.oauth2.initTokenClient({client_id:config.client,scope:'https://www.googleapis.com/auth/spreadsheets',include_granted_scopes:false,error_callback:()=>info('Окно входа закрыто или заблокировано.'),callback:async r=>{
+authPending=true;draw();
+try{
+google.accounts.oauth2.initTokenClient({client_id:config.client,scope:'https://www.googleapis.com/auth/spreadsheets',include_granted_scopes:false,error_callback:()=>{if(key===epoch){authPending=false;draw();info('Окно входа закрыто или заблокировано.')}},callback:async r=>{
 if(key!==epoch)return;
-if(!r.access_token)return info('Вход не выполнен. Проверьте настройки клиента Google.');
-token=r.access_token;
-expire=setTimeout(()=>{if(key===epoch){logout();info('Сеанс завершён. Войдите в Google снова.')}},Math.max(1,Number(r.expires_in||3600)-30)*1000);
-try{await refresh(true)}catch(e){if(key===epoch){logout();info(e.message)}}
+authPending=false;
+const ttl=Number(r.expires_in);
+if(!r.access_token||!Number.isFinite(ttl)||ttl<=30){draw();return info('Вход не выполнен. Проверьте настройки клиента Google.')}
+token=r.access_token;expiresAt=Date.now()+Math.min(ttl-30,3600)*1000;
+armExpiry(key);restoring=true;draw();
+try{await refresh(true);if(key===epoch)rememberSession()}catch(e){if(key===epoch)endSession(e.message)}
+finally{if(key===epoch){restoring=false;draw()}}
 }}).requestAccessToken({prompt:'select_account'})
+}catch(e){if(key===epoch){authPending=false;draw()}throw e}
 }
 async function api(tail,data){
-const key=epoch;if(!token)throw Error('Нужен вход в Google.');
+const key=epoch;if(!token||Date.now()>=expiresAt){const e=Error('Сеанс Google истёк. Подключитесь снова.');e.status=401;throw e}
 const r=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(config.sheet)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+token,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(18000)});
 if(!r.ok){
 let e;try{e=(await r.json()).error}catch{}
@@ -108,23 +148,24 @@ else if(r.status===403)hint='Google отказал в доступе. Прове
 else if(r.status===401)hint='Сеанс Google истёк. Подключитесь снова.';
 else if(r.status===404)hint='Таблица не найдена или недоступна этому аккаунту. Проверьте ссылку и права.';
 else if(r.status===429)hint='Превышен лимит запросов Google. Попробуйте через минуту.';
-throw Error('Google Sheets · '+r.status+'. '+hint);
+const err=Error('Google Sheets · '+r.status+'. '+hint);err.status=r.status;if(r.status===401&&key===epoch)endSession(err.message);throw err;
 }
 const v=await r.json();if(key!==epoch)throw Error('Сеанс изменён.');return v}
 async function read(){
 const q=new URLSearchParams();for(const r of ["'Центр'!A1:D50","'Сообщества'!A1:F"])q.append('ranges',r);
-const [center,list]=(await api(':batchGet?'+q)).valueRanges.map(v=>v.values);
-if(!center?.[0]?.[0]?.includes('22.1')||!['Пауза','По расписанию'].includes(center[1]?.[1])||list?.[0]?.join('|')!=='Код|Сообщество|ID или ссылка ВК|Режим|Время МСК|Тематика'||steps.some((s,i)=>center[6+i]?.[0]!==s))throw Error('Проверьте структуру листов «Центр» и «Сообщества» версии 22.1.');
+const [center,list]=(await api(':batchGet?'+q)).valueRanges.map(v=>v.values||[]);
+if(! /22\.[12]$/.test(String(center?.[0]?.[0]||'').trim())||!['Пауза','По расписанию'].includes(center[1]?.[1])||list?.[0]?.join('|')!=='Код|Сообщество|ID или ссылка ВК|Режим|Время МСК|Тематика'||steps.some((s,i)=>center[6+i]?.[0]!==s))throw Error('Проверьте структуру листов «Центр» и «Сообщества» версии 22.1/22.2.');
 const groups=list.slice(1).map((g,i)=>[...Array.from({length:6},(_,j)=>g[j]||''),i+2]).filter(g=>g[0]);
-return {groups,radar:center[32]?.[0]==='VUJIS RADAR 22.2'?center.slice(32,50):null,system:center[1][1],cmd:center[2][1],contact:center[1][3],stamp:center[2][3],logs:center.slice(6,11),last:list.length}}
+return {groups,radar:/^VUJIS RADAR 22\.2(?:\.\d+)?$/.test(String(center[32]?.[0]||''))?center.slice(32,50).map(r=>Array.isArray(r)?r:[]):null,system:center[1][1],cmd:center[2][1],contact:center[1][3],stamp:center[2][3],logs:center.slice(6,11),last:list.length}}
 async function refresh(first=false){
-if(!first&&!live){info('Деморежим. Подключите Google, чтобы получать данные n8n.');return}
+if(!first&&!live&&!token){info('Деморежим. Подключите Google, чтобы получать данные n8n.');return}
 if(busy)return;
 const seq=++readSeq,next=await read();if(seq!==readSeq)return;
-db=next;live=true;info('');draw()
+db=next;live=true;rememberSession();info('');draw()
 }
 async function change(mutator){
-if(busy)return;
+if(busy||restoring)return;
+if(token&&!live)throw Error('Сначала обновите данные из Google.');
 const was=live,key=epoch,snapshot=db;
 busy=true;readSeq++;let attempted=false;
 try{
@@ -185,17 +226,22 @@ window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(config.
 document.addEventListener('click',e=>{
 const a=e.target.closest('button')?.dataset.a;
 if(!a)return;
+if(a==='radarRefresh'&&!restoring)return sync();
+if(restoring&&!/^n\d$/.test(a)&&a!=='close')return;
 if(a==='close')return modal.close();
-if(/^n\d$/.test(a)){view=Number(a[1]);draw();info('');window.scrollTo(0,0);return}
+if(/^n\d$/.test(a)){view=Number(a[1]);try{sessionStorage.setItem('vujisView',String(view))}catch{}draw();info('');window.scrollTo(0,0);return}
 if(/^g\d+$/.test(a))return edit(Number(a.slice(1)));
 ({system,cmd,add:()=>edit(-1),config:configure,sheet,clear:()=>{mat=null;draw()},upload,forget:()=>{logout();config={};localStorage.removeItem('vujisConfig');info('Настройки подключения удалены.')}})[a]?.()
 });
 $('#theme').onclick=()=>{const light=document.body.classList.toggle('light');localStorage.vujisTheme=light?'light':'dark';draw()};
 $('#login').onclick=()=>login().catch(e=>info(e.message));
-const sync=()=>refresh().catch(e=>info('Данные могли устареть. '+e.message));
+const sync=()=>{const key=epoch;return refresh().catch(e=>{if(key!==epoch)return;if(e.status===401)endSession(e.message);else info('Данные могли устареть. '+e.message)})};
 $('#refresh').onclick=sync;
-setInterval(()=>{if(live&&!document.hidden&&!modal.open&&!busy)sync()},60000);
+setInterval(()=>{if((live||token)&&!restoring&&!document.hidden&&!modal.open&&!busy)sync()},60000);
 setInterval(()=>{$('#clock').textContent=msk()},10000);
 $('#clock').textContent=msk();draw();
 if(config.client)sdk().catch(()=>{});
+restore();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(live||token)&&!restoring&&!busy&&!modal.open)sync()});
+
 
