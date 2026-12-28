@@ -69,12 +69,43 @@ function validUpdate(body){
   return !fresh||(/^[a-z][a-z0-9_]{0,40}$/.test(row[0])&&row[1].trim()&&row[3]==='Пауза'&&row[5].trim())
  })
 }
+// The public interface is packaged into one small compressed response. No user
+// data is included in this bundle; private endpoints are still separate/no-store.
+let shellPromise;
+async function makeShell(env,origin){
+ const files=await Promise.all(['/','/control.css','/control.js'].map(async path=>{
+  const r=await env.ASSETS.fetch(new Request(origin+path,{headers:{'Accept-Encoding':'identity'}}));
+  if(!r.ok)throw Error('SHELL_ASSET');return r.text();
+ }));
+ const [template,css,js]=files;
+ if(/<\/script/i.test(js)||/<\/style/i.test(css))throw Error('SHELL_ASSET');
+ const hash=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(js)))));
+ const policy="script-src 'self' 'sha256-"+hash+"'";
+ const html=template.replace("script-src 'self'",policy)
+  .replace('<link rel="stylesheet" href="/control.css?v=22.3.1">',()=>'<style>'+css+'</style>')
+  .replace('<script defer src="/control.js?v=22.3.1"></script>','')
+  .replace('</body>',()=>'<script>'+js+'</script></body>');
+ if(html.includes('src="/control.js')||html.includes('href="/control.css')||!html.includes(policy))throw Error('SHELL_ASSET');
+ const bytes=enc.encode(html);
+ const gzip=await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+ return {bytes,gzip,policy};
+}
+async function shell(req,env,url){
+ shellPromise??=makeShell(env,url.origin).catch(e=>{shellPromise=undefined;throw e});
+ const {bytes,gzip,policy}=await shellPromise,h=headers();
+ h.set('Content-Type','text/html; charset=utf-8');h.set('Vary','Accept-Encoding');
+ h.set('Content-Security-Policy',h.get('Content-Security-Policy').replace("script-src 'self'",policy));
+ const accepts=(req.headers.get('Accept-Encoding')||'').split(',').some(v=>/^gzip(?:\s*;\s*q=(?!0(?:\.0*)?$)[0-9.]+)?$/i.test(v.trim()));
+ if(accepts)h.set('Content-Encoding','gzip');
+ return new Response(req.method==='HEAD'?null:accepts?gzip:bytes,{headers:h,encodeBody:'manual'});
+}
 async function handle(req,env){
  const url=new URL(req.url),p=url.pathname;
  if(!ORIGINS.has(url.origin))return json({error:'NOT_FOUND'},404);
  if(p==='/health'&&req.method==='GET')return json({ready:configured(env),version:'22.3'});
  if(!p.startsWith('/api/')){
   if(!['GET','HEAD'].includes(req.method))return json({error:'NOT_FOUND'},404);
+  if(p==='/'||p==='/index.html'){try{return await shell(req,env,url)}catch{/* keep original assets usable if bundling fails */}}
   const res=await env.ASSETS.fetch(req),h=new Headers(res.headers);for(const[k,v]of headers())h.set(k,v);
   // Only immutable, revisioned public assets are cached. HTML and private API stay no-store.
   if(res.ok&&['/control.js','/control.css'].includes(p)&&url.searchParams.get('v')==='22.3.1')h.set('Cache-Control','public, max-age=31536000, immutable');

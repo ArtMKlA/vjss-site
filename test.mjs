@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import worker,{AuthStore,passwordHash,validUpdate} from './src/index.mjs';
-import {generateKeyPairSync} from 'node:crypto';
+import {generateKeyPairSync,createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
 const data=new Map(),storage={get:async k=>structuredClone(data.get(k)),put:async(k,v)=>data.set(k,structuredClone(v)),delete:async k=>data.delete(k),transaction:async f=>f(storage)};
 const env={LOGIN_NAME:'test',PASSWORD_SALT:'test-salt-long-enough-123456789',GOOGLE_SERVICE_ACCOUNT_JSON:JSON.stringify({type:'service_account',client_email:'test@example.invalid',private_key:privateKey,private_key_id:'test'}),SHEET_ID:'test-sheet'};
@@ -15,7 +17,16 @@ globalThis.fetch=async (url,opts)=>{
 };
 const host='https://auth.vujis.ru';const call=(path,{body,cookie,destination=host,origin=destination,method=body?'POST':'GET'}={})=>worker.fetch(new Request(destination+path,{method,headers:{Origin:origin,...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined}),env);
 const apex='https://vujis.ru';
-env.ASSETS={fetch:async()=>new Response('asset')};
+env.ASSETS={fetch:async r=>{const p=new URL(r.url).pathname;return new Response(readFileSync(new URL('./public/'+(p==='/'?'index.html':p.slice(1)),import.meta.url)))}};
+const bundled=await worker.fetch(new Request(apex+'/',{headers:{'Accept-Encoding':'gzip'}}),env);
+assert.equal(bundled.headers.get('Content-Encoding'),'gzip');
+const compressed=Buffer.from(await bundled.arrayBuffer()),html=gunzipSync(compressed).toString();
+assert(compressed.length<16000);assert(!html.includes('src="/control.js')&&!html.includes('href="/control.css'));
+const inline=html.match(/<script>([\s\S]*?)<\/script>/)[1],hash=createHash('sha256').update(inline).digest('base64');
+assert(bundled.headers.get('Content-Security-Policy').includes('sha256-'+hash));assert(html.includes('sha256-'+hash));
+assert.equal(inline,readFileSync(new URL('./public/control.js',import.meta.url),'utf8'));
+assert.equal((await worker.fetch(new Request(apex+'/'),env)).headers.get('Content-Encoding'),null);
+console.log('Public HTML bundle: '+compressed.length+' bytes gzip; CSP hash verified');
 assert.equal((await call('/control.js?v=22.3.1',{destination:apex})).headers.get('Cache-Control'),'public, max-age=31536000, immutable');
 assert.equal((await call('/control.css?v=22.3.1',{destination:apex})).headers.get('Cache-Control'),'public, max-age=31536000, immutable');
 assert.equal((await call('/',{destination:apex})).headers.get('Cache-Control'),'no-store');
