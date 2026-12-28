@@ -13,7 +13,16 @@ globalThis.fetch=async (url,opts)=>{
  if(opts.method==='POST'){writes++;assert(validUpdate(JSON.parse(opts.body)));return Response.json({ok:true})}
  reads++;return Response.json({valueRanges:[]});
 };
-const host='https://auth.vujis.ru';const call=(path,{body,cookie,origin=host,method=body?'POST':'GET'}={})=>worker.fetch(new Request(host+path,{method,headers:{Origin:origin,...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined}),env);
+const host='https://auth.vujis.ru';const call=(path,{body,cookie,destination=host,origin=destination,method=body?'POST':'GET'}={})=>worker.fetch(new Request(destination+path,{method,headers:{Origin:origin,...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined}),env);
+const apex='https://vujis.ru';
+assert.deepEqual(await (await call('/health',{destination:apex})).json(),{ready:true,version:'22.3'});
+assert.equal((await call('/health',{destination:'https://foreign.invalid'})).status,404);
+assert.equal((await call('/api/login',{destination:apex,origin:host,body:{username:'test',password:'test-password-very-long'}})).status,403);
+assert.equal((await call('/api/read',{destination:apex})).status,401);
+const apexLogin=await call('/api/login',{destination:apex,body:{username:'test',password:'test-password-very-long'}});assert.equal(apexLogin.status,200);
+const apexCookie=apexLogin.headers.get('Set-Cookie').split(';')[0];
+assert.equal((await call('/api/session',{destination:apex,cookie:apexCookie})).status,200);
+assert.equal((await call('/api/logout',{destination:apex,cookie:apexCookie,body:{}})).status,200);
 assert.equal((await call('/api/read')).status,401);
 assert.equal((await call('/api/login',{body:{username:'test',password:'incorrect'}})).status,401);
 assert.equal((await call('/api/login',{body:{username:'test',password:'test-password-very-long'},origin:'https://foreign.invalid'})).status,403);

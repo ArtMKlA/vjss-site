@@ -1,4 +1,4 @@
-const ORIGIN='https://auth.vujis.ru', COOKIE='__Host-vujis-session', SCOPE='https://www.googleapis.com/auth/spreadsheets';
+const ORIGINS=new Set(['https://auth.vujis.ru','https://vujis.ru']), COOKIE='__Host-vujis-session', SCOPE='https://www.googleapis.com/auth/spreadsheets';
 const enc=new TextEncoder(), DAY=86400000, TTL=7*DAY;
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
@@ -71,14 +71,14 @@ function validUpdate(body){
 }
 async function handle(req,env){
  const url=new URL(req.url),p=url.pathname;
- if(url.origin!==ORIGIN)return json({error:'NOT_FOUND'},404);
+ if(!ORIGINS.has(url.origin))return json({error:'NOT_FOUND'},404);
  if(p==='/health'&&req.method==='GET')return json({ready:configured(env),version:'22.3'});
  if(!p.startsWith('/api/')){
   if(!['GET','HEAD'].includes(req.method))return json({error:'NOT_FOUND'},404);
   const res=await env.ASSETS.fetch(req),h=new Headers(res.headers);for(const[k,v]of headers())h.set(k,v);
   return new Response(res.body,{status:res.status,headers:h})
  }
- if(req.method==='POST'&&req.headers.get('Origin')!==ORIGIN||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'FORBIDDEN'},403);
+ if((req.method==='POST'&&req.headers.get('Origin')!==url.origin)||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'FORBIDDEN'},403);
  if(!configured(env))return json({error:'NOT_CONFIGURED'},503);
  if(p==='/api/login'&&req.method==='POST'){
   let v;try{v=await body(req,2048)}catch{return json({error:'BAD_BODY'},400)}
