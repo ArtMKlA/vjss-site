@@ -31,7 +31,7 @@ const log=(r,i)=>'<div class="row">'+rowIcon(syms[i],i)+'<div class="grow"><stro
 
 function draw(){
 $('#nav').innerHTML=titles.map((t,i)=>btn('n'+i,t,i===view?'sel':'',keys[i])).join('');
-$('#login').textContent=restoring?'Восстанавливаю…':authPending?'Вход…':(live||token)?'Выйти':'Войти';$('#login').disabled=restoring||authPending;$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');
+$('#login').textContent=restoring?'Восстанавливаю…':authPending?'Вход…':(live||token)?'Выйти':'Войти';$('#login').disabled=restoring||authPending;$('#theme').innerHTML=icon(document.body.classList.contains('light')?'moon':'sun');$('#refresh').innerHTML=icon('sync');
 $('#mode').innerHTML=restoring?'Проверка сеанса':token&&!live?'Данные недоступны':live?'Центр управления':'Личный кабинет';$('#heading').textContent=view?titles[view]:'Обзор системы';
 $('#foot').textContent=live?'Последний опрос · '+(db.stamp||'нет данных'):'';
 let paused=db.system==='Пауза',late=live&&(delay()>25||delay() < -2),groups=db.groups,logs=db.logs;
@@ -41,7 +41,7 @@ if(!token&&!restoring){
  $('#view').innerHTML='<section class="prose"><h2>Вход в VUJIS</h2><p>Введите логин и пароль для доступа к панели управления.</p>'+btn('signIn','Войти','primary')+'</section>';$('#refresh').disabled=true;return;
 }
 if(restoring&&!live||token&&!live){
- $('#view').innerHTML='<section class="prose"><h2>Подключение VUJIS</h2><p>'+ (restoring?'Загружаю рабочие данные…':'Данные ещё не получены. Нажмите «Обновить».')+'</p></section>';$('#refresh').disabled=restoring||busy;return;
+ $('#view').innerHTML='<section class="prose"><h2>Подключение VUJIS</h2><p>'+ (restoring?'Загружаю рабочие данные…':'Данные ещё не получены. Нажмите «Обновить».')+'</p>'+(!restoring&&token?btn('radarRefresh','Обновить','primary','sync')+' '+btn('sheet','Открыть таблицу',''):'')+'</section>';$('#refresh').disabled=restoring||busy;return;
 }
 if(!view){
 html='<div class="hero">'+pill(paused?'Пауза':late?'Нет свежих данных':'По расписанию')+'<h2>'+(paused?'Система на паузе':late?'Проверьте связь':'Расписание включено')+'</h2><p>'+esc(live?(db.contact+' · '+db.stamp+(late?' · Ответ устарел или отсутствует':'')):'Попробуйте управление на примере. Для работы со своими сообществами подключите Google.')+'</p><div class="actions">'+btn('system',paused?'Возобновить':'На паузу','primary',paused?'play':'pause')+btn('cmd','Запустить этап','alt','bolt')+'</div>'+land()+'</div>';
@@ -87,9 +87,9 @@ function sel(label,k,options,v){return '<label>'+label+'<select name="'+k+'">'+o
 function field(label,k,v,req=true){return '<label>'+label+'<input autocomplete="off" name="'+k+'" '+(req?'required':'')+' value="'+esc(v)+'"></label>'}
 const demo=()=>live?'':note('Демо. Команда останется в этой вкладке.');
 async function request(path,data){
- const r=await fetch(path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+ const r=await fetch(path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(55000)});
  const v=await r.json().catch(()=>({}));if(!r.ok){
-  const messages={LOGIN_FAILED:'Неверный логин или пароль.',RATE_LIMIT:'Слишком много попыток. Подождите 5 минут.',LOGIN_REQUIRED:'Сеанс завершён. Войдите снова.',NOT_CONFIGURED:'Подключение панели ещё не настроено.',SHEETS_ERROR:'Нет доступа к таблице. Код Google '+(v.status||''),SERVICE_UNAVAILABLE:'Сервис временно недоступен.',BAD_UPDATE:'Команда не прошла проверку.'};
+  const messages={LOGIN_FAILED:'Неверный логин или пароль.',RATE_LIMIT:'Слишком много попыток. Подождите 5 минут.',LOGIN_REQUIRED:'Сеанс завершён. Войдите снова.',NOT_CONFIGURED:'Подключение панели ещё не настроено.',SHEETS_ERROR:'Google Sheets вернул HTTP '+(v.status||'?'),GOOGLE_KEY:'Не удалось прочитать ключ сервисного аккаунта (GOOGLE_KEY).',GOOGLE_SIGN:'Не удалось подписать запрос Google (GOOGLE_SIGN).',GOOGLE_GRANT:'Google отклонил подпись сервисного аккаунта (GOOGLE_GRANT, HTTP '+(v.status||'?')+').',GOOGLE_TOKEN_HTTP:'Google отклонил получение токена (HTTP '+(v.status||'?')+').',GOOGLE_TOKEN_REPLY:'Некорректный ответ авторизации Google (HTTP '+(v.status||'?')+').',GOOGLE_TOKEN_NETWORK:'Сервер не смог соединиться с Google OAuth (GOOGLE_TOKEN_NETWORK).',SHEETS_NETWORK:'Сервер не смог соединиться с Google Sheets (SHEETS_NETWORK).',SHEETS_REPLY:'Некорректный ответ Google Sheets (HTTP '+(v.status||'?')+').',SERVICE_UNAVAILABLE:'Сервис временно недоступен.',BAD_UPDATE:'Команда не прошла проверку.'};
   const err=Error(messages[v.error]||'Ошибка подключения. Код '+r.status);err.status=r.status;throw err
  }return v;
 }

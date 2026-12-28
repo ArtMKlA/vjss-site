@@ -40,20 +40,35 @@ export class AuthStore{
 }
 function auth(env,data){return env.AUTH.get(env.AUTH.idFromName('vujis-single-account')).fetch('https://auth.internal/session',{method:'POST',body:JSON.stringify(data)})}
 let cache;
+class GoogleError extends Error{constructor(code,status){super(code);this.code=code;this.status=status}}
+async function googleFetch(url,options,stage,retry){
+ for(let attempt=0;;attempt++){
+  try{
+   const r=await fetch(url,{...options,signal:AbortSignal.timeout(10000),redirect:'error'});
+   if(retry&&attempt===0&&(r.status===429||r.status>=500)){await r.body?.cancel();continue}
+   return r;
+  }catch{if(!retry||attempt)throw new GoogleError(stage+'_NETWORK');}
+ }
+}
 async function googleToken(env,force=false){
- const sa=JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
- if(sa.type!=='service_account'||typeof sa.client_email!=='string'||!sa.private_key||!sa.private_key_id)throw Error('SERVICE_ACCOUNT');
+ let sa;try{sa=JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON)}catch{throw new GoogleError('GOOGLE_KEY')}
+ if(sa.type!=='service_account'||typeof sa.client_email!=='string'||!sa.private_key||!sa.private_key_id)throw new GoogleError('GOOGLE_KEY');
  if(!force&&cache?.email===sa.client_email&&cache?.kid===sa.private_key_id&&cache?.exp>Date.now()+60000)return cache.token;
- const keyBytes=Uint8Array.from(atob(sa.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'')),c=>c.charCodeAt(0));
- const key=await crypto.subtle.importKey('pkcs8',keyBytes,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
- const now=Math.floor(Date.now()/1000),aud='https://oauth2.googleapis.com/token';
- const input=b64(enc.encode(JSON.stringify({alg:'RS256',typ:'JWT',kid:sa.private_key_id})))+'.'+b64(enc.encode(JSON.stringify({iss:sa.client_email,scope:SCOPE,aud,iat:now,exp:now+3600})));
- const assertion=input+'.'+b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(input)));
- const r=await fetch(aud,{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion}),redirect:'error',signal:AbortSignal.timeout(15000)});
- const v=await r.json();if(!r.ok||typeof v.access_token!=='string'||!Number.isFinite(Number(v.expires_in)))throw Error('GOOGLE_TOKEN');
+ let assertion;const aud='https://oauth2.googleapis.com/token';
+ try{
+  const pem=sa.private_key.replace(/\\n/g,'\n');
+  const keyBytes=Uint8Array.from(atob(pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'')),c=>c.charCodeAt(0));
+  const key=await crypto.subtle.importKey('pkcs8',keyBytes,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+  const now=Math.floor(Date.now()/1000);
+  const input=b64(enc.encode(JSON.stringify({alg:'RS256',typ:'JWT',kid:sa.private_key_id})))+'.'+b64(enc.encode(JSON.stringify({iss:sa.client_email,scope:SCOPE,aud,iat:now,exp:now+3600})));
+  assertion=input+'.'+b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(input)));
+ }catch{throw new GoogleError('GOOGLE_SIGN')}
+ const r=await googleFetch(aud,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion})},'GOOGLE_TOKEN',true);
+ let v;try{v=await r.json()}catch{throw new GoogleError('GOOGLE_TOKEN_REPLY',r.status)}
+ if(!r.ok||typeof v.access_token!=='string'||!Number.isFinite(Number(v.expires_in)))throw new GoogleError(v?.error==='invalid_grant'?'GOOGLE_GRANT':'GOOGLE_TOKEN_HTTP',r.status);
  cache={email:sa.client_email,kid:sa.private_key_id,token:v.access_token,exp:Date.now()+Math.min(Number(v.expires_in),3600)*1000};return cache.token
 }
-function readPath(){const q=new URLSearchParams();q.append('ranges',"'Центр'!A1:D50");q.append('ranges',"'Сообщества'!A1:F");return ':batchGet?'+q}
+function readPath(){const q=new URLSearchParams();q.append('ranges',"'Центр'!A1:D50");q.append('ranges',"'Сообщества'!A1:F1000");q.set('fields','valueRanges(values)');return ':batchGet?'+q}
 function validUpdate(body){
  if(!body||Object.keys(body).some(k=>!["valueInputOption","data"].includes(k))||body.valueInputOption!=='RAW'||!Array.isArray(body.data)||body.data.length<1||body.data.length>2)return false;
  return body.data.every(({range,values,...other})=>{
@@ -82,8 +97,8 @@ async function makeShell(env,origin){
  const hash=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(js)))));
  const policy="script-src 'self' 'sha256-"+hash+"'";
  const html=template.replace("script-src 'self'",policy)
-  .replace('<link rel="stylesheet" href="/control.css?v=22.3.1">',()=>'<style>'+css+'</style>')
-  .replace('<script defer src="/control.js?v=22.3.1"></script>','')
+  .replace('<link rel="stylesheet" href="/control.css?v=22.3.2">',()=>'<style>'+css+'</style>')
+  .replace('<script defer src="/control.js?v=22.3.2"></script>','')
   .replace('</body>',()=>'<script>'+js+'</script></body>');
  if(html.includes('src="/control.js')||html.includes('href="/control.css')||!html.includes(policy))throw Error('SHELL_ASSET');
  const bytes=enc.encode(html);
@@ -108,7 +123,7 @@ async function handle(req,env){
   if(p==='/'||p==='/index.html'){try{return await shell(req,env,url)}catch{/* keep original assets usable if bundling fails */}}
   const res=await env.ASSETS.fetch(req),h=new Headers(res.headers);for(const[k,v]of headers())h.set(k,v);
   // Only immutable, revisioned public assets are cached. HTML and private API stay no-store.
-  if(res.ok&&['/control.js','/control.css'].includes(p)&&url.searchParams.get('v')==='22.3.1')h.set('Cache-Control','public, max-age=31536000, immutable');
+  if(res.ok&&['/control.js','/control.css'].includes(p)&&url.searchParams.get('v')==='22.3.2')h.set('Cache-Control','public, max-age=31536000, immutable');
   return new Response(res.body,{status:res.status,headers:h})
  }
  if((req.method==='POST'&&req.headers.get('Origin')!==url.origin)||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'FORBIDDEN'},403);
@@ -128,10 +143,11 @@ async function handle(req,env){
  if(p==='/api/read'&&req.method==='GET')tail=readPath();
  else if(p==='/api/update'&&req.method==='POST'){try{data=await body(req);if(!validUpdate(data))throw Error()}catch{return json({error:'BAD_UPDATE'},400)}tail=':batchUpdate'}
  else return json({error:'NOT_FOUND'},404);
- const request=async(force)=>fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(env.SHEET_ID)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+await googleToken(env,force),...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
- let r=await request(false);if(r.status===401&&!data)r=await request(true);
+ const request=async(force)=>googleFetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(env.SHEET_ID)+'/values'+tail,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+await googleToken(env,force),...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined},'SHEETS',!data);
+ try{let r=await request(false);if(r.status===401&&!data)r=await request(true);
  if(!r.ok)return json({error:'SHEETS_ERROR',status:r.status},502);
- return json(await r.json())
+ try{return json(await r.json())}catch{throw new GoogleError('SHEETS_REPLY',r.status)}
+ }catch(e){if(e instanceof GoogleError)return json({error:e.code,...(e.status?{status:e.status}:{})},502);throw e}
 }
 export default {async fetch(req,env){try{return await handle(req,env)}catch{return json({error:'SERVICE_UNAVAILABLE'},503)}}};
 export {validUpdate,passwordHash};
