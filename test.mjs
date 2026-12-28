@@ -15,6 +15,11 @@ globalThis.fetch=async (url,opts)=>{
 };
 const host='https://auth.vujis.ru';const call=(path,{body,cookie,destination=host,origin=destination,method=body?'POST':'GET'}={})=>worker.fetch(new Request(destination+path,{method,headers:{Origin:origin,...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined}),env);
 const apex='https://vujis.ru';
+env.ASSETS={fetch:async()=>new Response('asset')};
+assert.equal((await call('/control.js?v=22.3.1',{destination:apex})).headers.get('Cache-Control'),'public, max-age=31536000, immutable');
+assert.equal((await call('/control.css?v=22.3.1',{destination:apex})).headers.get('Cache-Control'),'public, max-age=31536000, immutable');
+assert.equal((await call('/',{destination:apex})).headers.get('Cache-Control'),'no-store');
+assert.equal((await call('/api/session',{destination:apex})).headers.get('Cache-Control'),'no-store');
 assert.deepEqual(await (await call('/health',{destination:apex})).json(),{ready:true,version:'22.3'});
 assert.equal((await call('/health',{destination:'https://foreign.invalid'})).status,404);
 assert.equal((await call('/api/login',{destination:apex,origin:host,body:{username:'test',password:'test-password-very-long'}})).status,403);

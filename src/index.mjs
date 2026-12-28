@@ -76,6 +76,8 @@ async function handle(req,env){
  if(!p.startsWith('/api/')){
   if(!['GET','HEAD'].includes(req.method))return json({error:'NOT_FOUND'},404);
   const res=await env.ASSETS.fetch(req),h=new Headers(res.headers);for(const[k,v]of headers())h.set(k,v);
+  // Only immutable, revisioned public assets are cached. HTML and private API stay no-store.
+  if(res.ok&&['/control.js','/control.css'].includes(p)&&url.searchParams.get('v')==='22.3.1')h.set('Cache-Control','public, max-age=31536000, immutable');
   return new Response(res.body,{status:res.status,headers:h})
  }
  if((req.method==='POST'&&req.headers.get('Origin')!==url.origin)||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'FORBIDDEN'},403);
@@ -88,6 +90,7 @@ async function handle(req,env){
  }
  const token=credential(req);
  if(p==='/api/logout'&&req.method==='POST'){if(token)await auth(env,{action:'logout',token});return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
+ if(!token)return json({error:'LOGIN_REQUIRED'},401);
  const check=await auth(env,{action:'check',token});if(!check.ok)return json({error:'LOGIN_REQUIRED'},401,{'Set-Cookie':cookie('',0)});
  if(p==='/api/session'&&req.method==='GET')return json({...await check.json(),sheet:env.SHEET_ID});
  let tail,data;
